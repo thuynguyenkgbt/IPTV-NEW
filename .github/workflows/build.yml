@@ -1,5 +1,10 @@
 name: Build APK
-on: [push]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -7,13 +12,538 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v3
-      - name: Build APK
-        run: gradle assembleDebug
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
         with:
-          name: IPTV-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          gradle-version: '8.7'
+      - name: Tao du an Android
+        run: |
+          mkdir -p src/main/java/com/phimweb
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "phimweb"
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2"
+              id("org.jetbrains.kotlin.android") version "1.9.24"
+          }
+
+          android {
+              namespace = "com.phimweb"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.phimweb.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          kotlin.code.style=official
+          EOF
+          cat > src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="Phim Web"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="fullSensor"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > src/main/java/com/phimweb/MainActivity.kt <<'EOF'
+          package com.phimweb
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.res.Configuration
+          import android.graphics.Color
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.webkit.CookieManager
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.BaseAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.ListView
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.core.view.WindowCompat
+          import androidx.core.view.WindowInsetsCompat
+          import androidx.core.view.WindowInsetsControllerCompat
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          class Site(var name: String, var url: String)
+
+          class MainActivity : Activity() {
+              private val sites = ArrayList<Site>()
+              private var mode = 0
+              private lateinit var listScreen: LinearLayout
+              private lateinit var webScreen: LinearLayout
+              private lateinit var web: WebView
+              private lateinit var fsBox: FrameLayout
+              private lateinit var overlay: LinearLayout
+              private lateinit var modeBtn: Button
+              private lateinit var adapter: SiteAdapter
+              private val modeBtns = ArrayList<Button>()
+              private var customView: View? = null
+              private var customCb: WebChromeClient.CustomViewCallback? = null
+              private val handler = Handler(Looper.getMainLooper())
+              private val hideOv = Runnable { overlay.visibility = View.GONE }
+              private val names = arrayOf("Vừa khung", "Fill", "Stretch", "Fill giữ đáy")
+
+              private fun dp(n: Int): Int = (n * resources.displayMetrics.density).toInt()
+
+              private fun toast(t: String) {
+                  Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+              }
+
+              private fun btn(t: String, f: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = t
+                  b.isAllCaps = false
+                  b.textSize = 13f
+                  b.setOnClickListener { f() }
+                  return b
+              }
+
+              private fun load() {
+                  sites.clear()
+                  val p = getSharedPreferences("pw", 0)
+                  try {
+                      val a = JSONArray(p.getString("sites", "[]"))
+                      for (i in 0 until a.length()) {
+                          val o = a.getJSONObject(i)
+                          sites.add(Site(o.getString("n"), o.getString("u")))
+                      }
+                  } catch (e: Exception) {
+                  }
+                  mode = p.getInt("mode", 0)
+              }
+
+              private fun save() {
+                  val a = JSONArray()
+                  for (s in sites) {
+                      val o = JSONObject()
+                      o.put("n", s.name)
+                      o.put("u", s.url)
+                      a.put(o)
+                  }
+                  getSharedPreferences("pw", 0).edit().putString("sites", a.toString()).putInt("mode", mode).apply()
+              }
+
+              private fun norm(u: String): String {
+                  var x = u.trim()
+                  if (x.isEmpty()) return ""
+                  if (!x.startsWith("http://") && !x.startsWith("https://")) x = "https://" + x
+                  return if (x.substringAfter("://").contains(".")) x else ""
+              }
+
+              override fun onCreate(s: Bundle?) {
+                  super.onCreate(s)
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      val wl = window.attributes
+                      wl.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) {
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                      } else {
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                      }
+                      window.attributes = wl
+                  }
+                  load()
+                  val mp = ViewGroup.LayoutParams.MATCH_PARENT
+                  val wc = ViewGroup.LayoutParams.WRAP_CONTENT
+                  val root = FrameLayout(this)
+                  root.setBackgroundColor(Color.BLACK)
+
+                  // ----- Màn hình danh sách trang web -----
+                  listScreen = LinearLayout(this)
+                  listScreen.orientation = LinearLayout.VERTICAL
+                  listScreen.setPadding(dp(14), dp(36), dp(14), dp(8))
+                  val head = LinearLayout(this)
+                  head.gravity = Gravity.CENTER_VERTICAL
+                  val title = TextView(this)
+                  title.text = "🎬 Phim Web"
+                  title.textSize = 22f
+                  title.setTextColor(Color.WHITE)
+                  head.addView(title, LinearLayout.LayoutParams(0, wc, 1f))
+                  head.addView(btn("＋ Thêm web") { siteDialog(null) })
+                  listScreen.addView(head)
+                  val hint = TextView(this)
+                  hint.text = "Chạm vào tên để mở. Dùng nút Sửa hoặc Xóa bên phải mỗi trang."
+                  hint.setTextColor(Color.GRAY)
+                  hint.textSize = 12f
+                  listScreen.addView(hint)
+                  val lv = ListView(this)
+                  adapter = SiteAdapter()
+                  lv.adapter = adapter
+                  listScreen.addView(lv, LinearLayout.LayoutParams(mp, 0, 1f))
+                  root.addView(listScreen, FrameLayout.LayoutParams(mp, mp))
+
+                  // ----- Màn hình trình duyệt -----
+                  webScreen = LinearLayout(this)
+                  webScreen.orientation = LinearLayout.VERTICAL
+                  webScreen.visibility = View.GONE
+                  val bar = LinearLayout(this)
+                  bar.setBackgroundColor(0xFF1B1F27.toInt())
+                  bar.setPadding(dp(4), dp(28), dp(4), dp(2))
+                  val bp = LinearLayout.LayoutParams(0, wc, 1f)
+                  bar.addView(btn("☰") { showList() }, bp)
+                  bar.addView(btn("◀") { if (web.canGoBack()) web.goBack() }, LinearLayout.LayoutParams(0, wc, 1f))
+                  bar.addView(btn("⟳") { web.reload() }, LinearLayout.LayoutParams(0, wc, 1f))
+                  bar.addView(btn("★ Lưu") { saveCurrent() }, LinearLayout.LayoutParams(0, wc, 1.4f))
+                  modeBtn = btn("") {
+                      mode = (mode + 1) % 4
+                      save()
+                      updateModeText()
+                      applyMode()
+                  }
+                  bar.addView(modeBtn, LinearLayout.LayoutParams(0, wc, 2.2f))
+                  webScreen.addView(bar)
+                  web = WebView(this)
+                  setupWeb()
+                  webScreen.addView(web, LinearLayout.LayoutParams(mp, 0, 1f))
+                  root.addView(webScreen, FrameLayout.LayoutParams(mp, mp))
+
+                  // ----- Toàn màn hình video -----
+                  fsBox = FrameLayout(this)
+                  fsBox.setBackgroundColor(Color.BLACK)
+                  fsBox.visibility = View.GONE
+                  overlay = LinearLayout(this)
+                  overlay.orientation = LinearLayout.VERTICAL
+                  overlay.setPadding(dp(6), 0, 0, 0)
+                  for (i in 0 until 4) {
+                      val b = btn(names[i]) {
+                          mode = i
+                          save()
+                          updateModeText()
+                          applyMode()
+                          showOv()
+                      }
+                      modeBtns.add(b)
+                      overlay.addView(b)
+                  }
+                  overlay.addView(btn("✕ Thoát") { hideFs() })
+                  root.addView(fsBox, FrameLayout.LayoutParams(mp, mp))
+                  setContentView(root)
+                  updateModeText()
+              }
+
+              private fun updateModeText() {
+                  modeBtn.text = "Khung hình: " + names[mode]
+                  for (i in modeBtns.indices) modeBtns[i].alpha = if (i == mode) 1f else 0.55f
+              }
+
+              // ----- Danh sách -----
+              private inner class SiteAdapter : BaseAdapter() {
+                  override fun getCount(): Int = sites.size
+                  override fun getItem(i: Int): Any = sites[i]
+                  override fun getItemId(i: Int): Long = i.toLong()
+                  override fun getView(i: Int, cv: View?, p: ViewGroup?): View {
+                      val site = sites[i]
+                      val row = LinearLayout(this@MainActivity)
+                      row.gravity = Gravity.CENTER_VERTICAL
+                      row.setPadding(0, dp(6), 0, dp(6))
+                      val tv = TextView(this@MainActivity)
+                      tv.text = site.name + "\n" + site.url
+                      tv.setTextColor(Color.WHITE)
+                      tv.maxLines = 2
+                      tv.setOnClickListener { openSite(site.url) }
+                      row.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                      row.addView(btn("Sửa") { siteDialog(site) })
+                      row.addView(btn("Xóa") { confirmDelete(site) })
+                      return row
+                  }
+              }
+
+              private fun siteDialog(edit: Site?) {
+                  val ll = LinearLayout(this)
+                  ll.orientation = LinearLayout.VERTICAL
+                  ll.setPadding(dp(16), dp(8), dp(16), 0)
+                  val n = EditText(this)
+                  n.hint = "Tên web"
+                  n.setText(edit?.name ?: "")
+                  val u = EditText(this)
+                  u.hint = "Link, VD: https://example.com"
+                  u.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                  u.setText(edit?.url ?: "")
+                  ll.addView(n)
+                  ll.addView(u)
+                  AlertDialog.Builder(this)
+                      .setTitle(if (edit == null) "Thêm trang web" else "Sửa trang web")
+                      .setView(ll)
+                      .setPositiveButton("Lưu") { _, _ ->
+                          val link = norm(u.text.toString())
+                          val name = n.text.toString().trim()
+                          if (link.isEmpty()) {
+                              toast("Link không hợp lệ")
+                          } else if (edit == null) {
+                              if (sites.any { it.url == link }) {
+                                  toast("Link đã có trong danh sách")
+                              } else {
+                                  val nm = if (name.isEmpty()) link.substringAfter("://").substringBefore("/") else name
+                                  sites.add(0, Site(nm, link))
+                                  save()
+                                  adapter.notifyDataSetChanged()
+                              }
+                          } else {
+                              edit.name = if (name.isEmpty()) link.substringAfter("://").substringBefore("/") else name
+                              edit.url = link
+                              save()
+                              adapter.notifyDataSetChanged()
+                          }
+                      }
+                      .setNegativeButton("Hủy", null)
+                      .show()
+              }
+
+              private fun confirmDelete(site: Site) {
+                  AlertDialog.Builder(this)
+                      .setTitle("Xóa trang web?")
+                      .setMessage(site.name)
+                      .setPositiveButton("Xóa") { _, _ ->
+                          sites.remove(site)
+                          save()
+                          adapter.notifyDataSetChanged()
+                      }
+                      .setNegativeButton("Hủy", null)
+                      .show()
+              }
+
+              private fun saveCurrent() {
+                  val u = web.url
+                  if (u == null || !u.startsWith("http")) {
+                      toast("Chưa có trang để lưu")
+                      return
+                  }
+                  if (sites.any { it.url == u }) {
+                      toast("Trang này đã được lưu")
+                      return
+                  }
+                  val t = web.title
+                  sites.add(0, Site(if (t.isNullOrBlank()) u else t.take(60), u))
+                  save()
+                  adapter.notifyDataSetChanged()
+                  toast("Đã lưu trang web")
+              }
+
+              private fun showList() {
+                  web.loadUrl("about:blank")
+                  webScreen.visibility = View.GONE
+                  listScreen.visibility = View.VISIBLE
+              }
+
+              private fun openSite(u: String) {
+                  listScreen.visibility = View.GONE
+                  webScreen.visibility = View.VISIBLE
+                  web.loadUrl(u)
+              }
+
+              // ----- WebView -----
+              private fun setupWeb() {
+                  val st = web.settings
+                  st.javaScriptEnabled = true
+                  st.domStorageEnabled = true
+                  st.mediaPlaybackRequiresUserGesture = false
+                  st.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                  st.useWideViewPort = true
+                  st.loadWithOverviewMode = true
+                  st.setSupportMultipleWindows(false)
+                  st.javaScriptCanOpenWindowsAutomatically = false
+                  CookieManager.getInstance().setAcceptCookie(true)
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldOverrideUrlLoading(v: WebView?, r: WebResourceRequest?): Boolean {
+                          val sc = r?.url?.scheme ?: return false
+                          return !(sc == "http" || sc == "https" || sc == "about")
+                      }
+                  }
+                  web.webChromeClient = object : WebChromeClient() {
+                      override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                          if (view == null) return
+                          showFs(view, callback)
+                      }
+
+                      override fun onHideCustomView() {
+                          hideFs()
+                      }
+                  }
+              }
+
+              // ----- Toàn màn hình: Fill / Stretch áp dụng cho khung video -----
+              private fun showFs(view: View, cb: WebChromeClient.CustomViewCallback?) {
+                  if (customView != null) {
+                      cb?.onCustomViewHidden()
+                      return
+                  }
+                  customView = view
+                  customCb = cb
+                  fsBox.removeAllViews()
+                  fsBox.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+                  fsBox.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START))
+                  fsBox.visibility = View.VISIBLE
+                  immersive(true)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  updateModeText()
+                  fsBox.post { applyMode() }
+                  showOv()
+              }
+
+              private fun hideFs() {
+                  if (customView == null) return
+                  fsBox.removeAllViews()
+                  fsBox.visibility = View.GONE
+                  customView = null
+                  val cb = customCb
+                  customCb = null
+                  cb?.onCustomViewHidden()
+                  immersive(false)
+                  window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+              }
+
+              private fun applyMode() {
+                  val v = customView ?: return
+                  val w = fsBox.width.toFloat()
+                  val h = fsBox.height.toFloat()
+                  if (w <= 0f || h <= 0f) return
+                  val r = Math.max(1f, w / (h * 16f / 9f))
+                  val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
+                  var sx = 1f
+                  var sy = 1f
+                  var px = w / 2f
+                  var py = h / 2f
+                  when (mode) {
+                      1 -> {
+                          sx = r
+                          sy = r
+                      }
+                      2 -> {
+                          val vw = Math.min(w, h * 16f / 9f).toInt()
+                          lp.width = vw
+                          px = vw / 2f
+                          sx = r
+                      }
+                      3 -> {
+                          sx = r
+                          sy = r
+                          py = h
+                      }
+                  }
+                  v.layoutParams = lp
+                  v.pivotX = px
+                  v.pivotY = py
+                  v.scaleX = sx
+                  v.scaleY = sy
+              }
+
+              private fun showOv() {
+                  overlay.visibility = View.VISIBLE
+                  handler.removeCallbacks(hideOv)
+                  handler.postDelayed(hideOv, 3500)
+              }
+
+              private fun immersive(on: Boolean) {
+                  WindowCompat.setDecorFitsSystemWindows(window, !on)
+                  val c = WindowCompat.getInsetsController(window, window.decorView)
+                  if (on) {
+                      c.hide(WindowInsetsCompat.Type.systemBars())
+                      c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                  } else {
+                      c.show(WindowInsetsCompat.Type.systemBars())
+                  }
+              }
+
+              override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+                  if (customView != null && ev?.action == MotionEvent.ACTION_DOWN) showOv()
+                  return super.dispatchTouchEvent(ev)
+              }
+
+              override fun onConfigurationChanged(newConfig: Configuration) {
+                  super.onConfigurationChanged(newConfig)
+                  fsBox.post { applyMode() }
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  if (customView != null) {
+                      hideFs()
+                  } else if (webScreen.visibility == View.VISIBLE) {
+                      if (web.canGoBack()) web.goBack() else showList()
+                  } else {
+                      super.onBackPressed()
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  web.destroy()
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phim-web-apk
+          path: build/outputs/apk/debug/*.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Phim Web v${{ github.run_number }}
+          files: build/outputs/apk/debug/*.apk
